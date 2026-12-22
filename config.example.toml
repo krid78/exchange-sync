@@ -1,0 +1,27 @@
+# Kopieren nach config.toml. Relative Pfade gelten ab dem Ordner dieser Datei.
+
+site = "enas"                       # auf dem anderen Server: "hsmw"
+server = "exchange.example.org"     # nur der Hostname
+email = "vorname.nachname@example.org"
+user = 'DOMAENE\kennung'            # einfache Anführungszeichen wegen des \
+
+password_file = "password"          # chmod 600
+key_file = "sync.key"               # chmod 600, auf beiden Servern identisch
+snapshot_file = "enas.snapshot"
+# ca_file = "/pfad/zur/ca.pem"      # nur bei Zertifikatsfehlern
+
+past_days = 7
+future_days = 60
+timezone = "Europe/Berlin"
+
+anonymize_all = false               # true: alle Termine anonymisieren
+include_body = true                 # false: Terminbeschreibung nie exportieren
+do_not_sync_category = "DoNotSync"
+secret_category = "Secret"
+
+[titles]                            # Ersatztitel anonymisierter Termine
+Free = "Frei"
+Tentative = "Vorbehaltlich"
+Busy = "Gebucht"
+OOF = "Abwesend"
+WorkingElsewhere = "An anderem Ort tätig"

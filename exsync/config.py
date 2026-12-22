@@ -1,0 +1,102 @@
+"""Konfiguration (TOML) sowie Passwort- und Schlüsseldateien lesen."""
+
+import os
+import stat
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from . import ExsyncError
+
+# Schlüssel sind die Statuswerte von EWS (LegacyFreeBusyStatus).
+DEFAULT_TITLES = {
+    "Free": "Frei",
+    "Tentative": "Vorbehaltlich",
+    "Busy": "Gebucht",
+    "OOF": "Abwesend",
+    "WorkingElsewhere": "An anderem Ort tätig",
+}
+
+
+@dataclass(frozen=True)
+class Config:
+    site: str
+    server: str
+    email: str
+    user: str
+    password_file: Path
+    key_file: Path
+    snapshot_file: Path
+    ca_file: Path | None = None
+    timezone: str = "Europe/Berlin"
+    past_days: int = 7
+    future_days: int = 60
+    anonymize_all: bool = False
+    include_body: bool = True
+    do_not_sync_category: str = "DoNotSync"
+    secret_category: str = "Secret"
+    titles: dict = field(default_factory=lambda: dict(DEFAULT_TITLES))
+
+
+_PATHS = {"password_file", "key_file", "snapshot_file", "ca_file"}
+_REQUIRED = {"site", "server", "email", "user", "password_file", "key_file", "snapshot_file"}
+
+
+def load_config(path):
+    try:
+        with open(path, "rb") as f:
+            raw = tomllib.load(f)
+    except OSError as exc:
+        raise ExsyncError(f"Konfiguration nicht lesbar: {path} ({exc.strerror})") from None
+    except tomllib.TOMLDecodeError as exc:
+        raise ExsyncError(f"Konfiguration fehlerhaft: {exc}") from None
+
+    # Tippfehler nicht übergehen: "anonymise_all" darf nicht still wirkungslos sein.
+    if unknown := set(raw) - {f.name for f in fields(Config)}:
+        raise ExsyncError(f"Unbekannte Einstellung: {', '.join(sorted(unknown))}")
+    if missing := {k for k in _REQUIRED if not raw.get(k)}:
+        raise ExsyncError(f"Einstellung fehlt: {', '.join(sorted(missing))}")
+
+    titles = raw.pop("titles", {})
+    if not isinstance(titles, dict) or set(titles) - set(DEFAULT_TITLES):
+        raise ExsyncError(f"[titles] kennt nur: {', '.join(DEFAULT_TITLES)}")
+    if any(not isinstance(t, str) or not t.strip() for t in titles.values()):
+        raise ExsyncError("[titles]: Titel müssen nichtleerer Text sein")
+
+    for f in fields(Config):
+        if f.name not in raw:
+            continue
+        expected = str if f.name in _PATHS else f.type
+        if expected in (str, int, bool) and type(raw[f.name]) is not expected:
+            raise ExsyncError(f"Einstellung {f.name}: erwartet wird {expected.__name__}")
+    base = Path(path).resolve().parent
+    for name in _PATHS & set(raw):
+        raw[name] = base / Path(raw[name]).expanduser()
+
+    cfg = Config(**raw, titles=DEFAULT_TITLES | titles)
+    if "/" in cfg.server:
+        raise ExsyncError("server: nur den Hostnamen angeben, ohne https:// und Pfad")
+    if cfg.past_days < 0 or cfg.future_days < 0:
+        raise ExsyncError("past_days und future_days dürfen nicht negativ sein")
+    names = [cfg.do_not_sync_category.strip(), cfg.secret_category.strip()]
+    if not all(names) or names[0].casefold() == names[1].casefold():
+        raise ExsyncError("Die beiden Kategorien müssen verschieden und nichtleer sein")
+    try:
+        ZoneInfo(cfg.timezone)
+    except Exception:
+        raise ExsyncError(f"Unbekannte Zeitzone: {cfg.timezone}") from None
+    return cfg
+
+
+def read_secret(path):
+    """Geheimnis lesen; ablehnen, wenn andere Benutzer die Datei lesen können."""
+    try:
+        if os.name == "posix" and stat.S_IMODE(os.stat(path).st_mode) & 0o077:
+            raise ExsyncError(f"Datei ist für andere lesbar, bitte: chmod 600 {path}")
+        value = Path(path).read_text(encoding="utf-8").rstrip("\r\n")
+    except OSError as exc:
+        raise ExsyncError(f"Datei nicht lesbar: {path} ({exc.strerror})") from None
+    if not value:
+        raise ExsyncError(f"Datei ist leer: {path}")
+    return value

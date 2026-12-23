@@ -11,7 +11,7 @@ from exchangelib import EWSDate, EWSDateTime, EWSTimeZone
 from exsync import ExsyncError
 from exsync.__main__ import main
 from exsync.config import Config, load_config, read_secret
-from exsync.export import collect
+from exsync.export import collect, connect
 from exsync.policy import Decision, decide
 from exsync.snapshot import decrypt, encrypt, new_key, parse_key, write_private
 
@@ -139,6 +139,13 @@ class CollectTest(unittest.TestCase):
     def test_read_error_aborts(self):
         with self.assertRaises(ExsyncError):
             run([item("a"), ValueError("kaputt")])
+
+
+class TimezoneTest(unittest.TestCase):
+    def test_unnamed_zones_use_configured_zone(self):
+        connect(cfg(email="a@example.org"), "pw")  # baut noch keine Verbindung auf
+        for name in (None, "", "Customized Time Zone"):
+            self.assertEqual(EWSTimeZone.from_ms_id(name).key, "Europe/Berlin")
 
 
 class SnapshotTest(unittest.TestCase):

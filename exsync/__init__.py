@@ -1,6 +1,6 @@
 """Kalender-Synchronisation zwischen zwei Exchange-Servern in getrennten Netzen."""
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 
 class ExsyncError(Exception):

@@ -16,6 +16,7 @@ from exchangelib import (  # noqa: E402
     EWSDateTime, EWSTimeZone, ExtendedProperty,
 )
 from exchangelib.properties import RecurringMasterItemId  # noqa: E402
+from exchangelib.winzone import MS_TIMEZONE_TO_IANA_MAP  # noqa: E402
 
 from . import ExsyncError  # noqa: E402
 from .policy import Decision, build_event, decide  # noqa: E402
@@ -51,6 +52,11 @@ def connect(cfg, password):
     os.environ["TZ"] = cfg.timezone
     if hasattr(time, "tzset"):
         time.tzset()
+    # Manche Termine nennen keine oder nur eine namenlose Zeitzone. Uhrzeiten
+    # kommen als UTC und sind davon unabhängig; die Zone bestimmt nur, auf
+    # welchen Tag ein ganztägiger Termin fällt.
+    for name in (None, "", "Customized Time Zone"):
+        MS_TIMEZONE_TO_IANA_MAP[name] = cfg.timezone
     if cfg.ca_file:
         os.environ["REQUESTS_CA_BUNDLE"] = str(cfg.ca_file)
     # Ohne retry_policy: Abbruch beim ersten Fehler, schützt vor Kontosperre.

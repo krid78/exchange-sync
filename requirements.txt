@@ -1,2 +1,4 @@
 exchangelib>=5.6.1
 cryptography
+icalendar>=6
+recurring-ical-events>=3

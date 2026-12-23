@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from . import ExsyncError, __version__
 from .config import DEFAULT_TITLES, load_config, read_secret
+from .plan import Copy
 from .policy import Decision
 from .snapshot import decrypt, encrypt, new_key, parse_key, write_private
 
@@ -135,9 +136,46 @@ def when(cfg, start, all_day):
     return f"{datetime.fromisoformat(start).astimezone(ZoneInfo(cfg.timezone)):%d.%m.%Y %H:%M}"
 
 
-def exchange_and_plan(cfg):
+def update_timetable(cfg, items, window, account, *, write, allow_deletions):
+    """Stundenplan in den Hauptkalender übernehmen. True, wenn sich etwas geändert hat.
+    Fehler sind nur eine Warnung: Der übrige Abgleich soll weiterlaufen."""
+    from .apply import execute
+    from .export import SYSTEM_CA, find_feed_items
+    from .feed import fetch_feed, in_window, parse_feed, plan_feed
+    from .writer import FeedWriter
+
+    try:
+        text = fetch_feed(cfg.timetable.url, cfg.timetable.ca_file or SYSTEM_CA)
+        tz = ZoneInfo(cfg.timezone)
+        own, imported = ([c for c in group if in_window(c, window, tz)]
+                         for group in find_feed_items(items))
+        plan = plan_feed([t for t in parse_feed(cfg, text, window) if in_window(
+            Copy(None, t["start"], t["end"], t["all_day"], t["status"], ""), window, tz)], own, imported)
+    except ExsyncError as exc:
+        print_warnings([f"{exc}. Stundenplantermine bleiben unverändert."])
+        return False
+    adopted = sum(c.id is None for c, _ in plan.update)
+    print(f"Stundenplan: anlegen {len(plan.create)}, ändern {len(plan.update) - adopted}, "
+          f"vom ICS-Importer übernehmen {adopted}, löschen {len(plan.delete)}, "
+          f"unverändert {plan.unchanged}" + ("" if write else " (nur geplant)"))
+    if plan.kept:
+        print(f"  {plan.kept} Importer-Termine ohne Entsprechung im Feed bleiben unangetastet")
+    if plan.blocked and not allow_deletions:
+        print_warnings([f"{plan.blocked} Erzwingen: 'sync --allow-deletions'"])
+        return False
+    if not write or not (plan.create or plan.update or plan.delete):
+        return False
+    result = execute(plan, FeedWriter(account, cfg.timetable.category), allow_blocked=True)
+    if result.errors:
+        print_warnings(["Stundenplan nicht vollständig übernommen: "
+                        + ", ".join(sorted(set(result.errors)))])
+    return True
+
+
+def exchange_and_plan(cfg, *, write=False, allow_deletions=False, timetable=True):
     """Snapshots austauschen und Plan berechnen. Liefert (Plan, Gegenseite, Konto),
-    oder None, wenn von der Gegenseite noch nichts vorliegt."""
+    oder None, wenn von der Gegenseite noch nichts vorliegt. write: auch den
+    Stundenplan eintragen und den Verfügbarkeitskalender veröffentlichen."""
     from .export import SYSTEM_CA, find_copies
     from .plan import check_age, make_plan
     from .storage import WebDav
@@ -152,6 +190,9 @@ def exchange_and_plan(cfg):
                    cfg.storage.ca_file or SYSTEM_CA)
 
     data, _, warnings, items, window, account = read_exchange(cfg)
+    if cfg.timetable and timetable and update_timetable(
+            cfg, items, window, account, write=write, allow_deletions=allow_deletions):
+        data, _, warnings, items, window, account = read_exchange(cfg)
     print_warnings(warnings)
     blob = encrypt(data, key, cfg.site)
     write_private(cfg.snapshot_file, blob)
@@ -168,6 +209,12 @@ def exchange_and_plan(cfg):
     print(f"Geladen: {cfg.peer}.snapshot mit {len(peer['events'])} Terminen, "
           f"erstellt {when(cfg, peer['created'], False)}")
 
+    if cfg.ical and write:
+        from .ical import build_ical
+
+        store.put(cfg.ical.file, build_ical(cfg, [data, peer]))
+        print(f"Hochgeladen: {cfg.ical.file} mit {len(data['events']) + len(peer['events'])} "
+              "anonymen Terminen")
     return make_plan(cfg, peer, find_copies(items), window), peer, account
 
 
@@ -216,7 +263,9 @@ def cmd_sync(args):
         raise ExsyncError("--limit muss mindestens 1 sein")
     cfg = load_config(args.config)
     with single_run(cfg):
-        found = exchange_and_plan(cfg)
+        # Beim Probelauf mit --limit bleibt der Stundenplan außen vor.
+        found = exchange_and_plan(cfg, write=True, allow_deletions=args.allow_deletions,
+                                  timetable=args.limit is None)
         if not found:
             return
         plan, peer, account = found

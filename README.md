@@ -63,6 +63,21 @@ nicht prüfbar ist. Auffällig viele Löschungen werden gesperrt.
 Nach drei abgelehnten Anmeldungen pausiert `exsync`, bis die Datei `password`
 erneuert wurde. Das schützt vor einer Kontosperre.
 
+## Stundenplan
+
+`[timetable]` auf dem HSMW-Server übernimmt den Stundenplan in den Hauptkalender.
+Von dort geht er wie jeder eigene Termin an die Gegenseite. Eine Vorlesung mit
+`DoNotSync` bleibt nur an der HSMW, die Kategorie bleibt beim Aktualisieren
+erhalten. Termine des `exchange-ics-importer` mit gleicher Zeit werden übernommen.
+
+## Kalender fürs iPhone
+
+`[ical]` legt bei jedem `sync` eine `.ics` mit allen Terminen beider Seiten in den
+Share: nur Zeit, Status und Ort, ohne Links im Ort. `DoNotSync`-Termine fehlen,
+`Secret`-Termine haben keinen Ort. Für das Abo in der Nextcloud **nur diese
+Datei** zusätzlich per Link freigeben, ohne Passwort und nur zum Lesen:
+`https://tuc.cloud/index.php/s/TOKEN/download`
+
 ## Automatisch alle 10 Minuten
 
 Der Abgleich braucht zwei Läufe, einen je Seite. Mit 10 Minuten bleiben Änderungen

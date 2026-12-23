@@ -28,6 +28,15 @@ copy_category = "Mirrored"
 url = "https://tuc.cloud/index.php/s/FREIGABE-TOKEN"   # ganz normaler Freigabelink
 password_file = "share-password"    # Passwort der Freigabe, chmod 600
 
+# [timetable]                       # Stundenplan, nur auf dem HSMW-Server
+# url = "https://..."               # persönlicher ICS-Link, nicht weitergeben
+# category = "Stundenplan"
+# prefix = ""
+
+# [ical]                            # anonymer Kalender fürs iPhone, nur auf EINEM Server
+# file = "verfuegbarkeit.ics"
+# show_location = true
+
 [titles]                            # Ersatztitel anonymisierter Termine
 Free = "Frei"
 Tentative = "Vorbehaltlich"

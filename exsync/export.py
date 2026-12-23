@@ -45,6 +45,22 @@ class ExsyncFingerprint(ExtendedProperty):
     property_type = "String"
 
 
+class ExsyncFeedID(ExtendedProperty):
+    """Markierung der Stundenplantermine. Sie gelten sonst als eigene Termine."""
+    distinguished_property_set_id = "PublicStrings"
+    property_name = "ExsyncFeedID"
+    property_type = "String"
+
+
+class IcsImportEventKey(ExtendedProperty):
+    """Markierung des exchange-ics-importer."""
+    distinguished_property_set_id = "PublicStrings"
+    property_name = "IcsImportEventKey"
+    property_type = "String"
+
+
+CalendarItem.register("exsync_feed_id", ExsyncFeedID)
+CalendarItem.register("ics_import_key", IcsImportEventKey)
 CalendarItem.register("mirror_source_id", MirrorSourceID)
 CalendarItem.register("exsync_source_id", ExsyncSourceID)
 CalendarItem.register("exsync_fingerprint", ExsyncFingerprint)
@@ -54,7 +70,7 @@ UTC = EWSTimeZone("UTC")  # exchangelib verlangt den eigenen Typ
 FIELDS = ["uid", "recurrence_id", "original_start", "type", "start", "end",
           "is_all_day", "legacy_free_busy_status", "categories", "subject",
           "location", "sensitivity", "mirror_source_id", "exsync_source_id",
-          "exsync_fingerprint"]
+          "exsync_fingerprint", "exsync_feed_id", "ics_import_key"]
 
 
 def connect(cfg, password):
@@ -145,17 +161,27 @@ def read_calendar(cfg, account, now=None):
     return items, start, end
 
 
+def _copy(item, id):
+    first, last = _times(item)
+    return Copy(id=id, start=first, end=last, all_day=bool(item.is_all_day),
+                status=item.legacy_free_busy_status, subject=item.subject or "",
+                fingerprint=item.exsync_fingerprint, item=item)
+
+
+def _is_copy(item):
+    return bool(item.mirror_source_id or item.exsync_source_id)
+
+
 def find_copies(items):
     """Kopien, die exchange-mirror oder exsync hier angelegt haben."""
-    result = []
-    for i in items:
-        if i.mirror_source_id or i.exsync_source_id:
-            first, last = _times(i)
-            result.append(Copy(
-                id=i.exsync_source_id, start=first, end=last, all_day=bool(i.is_all_day),
-                status=i.legacy_free_busy_status, subject=i.subject or "",
-                fingerprint=i.exsync_fingerprint, item=i))
-    return result
+    return [_copy(i, i.exsync_source_id) for i in items if _is_copy(i)]
+
+
+def find_feed_items(items):
+    """(Stundenplantermine von exsync, Termine des exchange-ics-importer)."""
+    originals = [i for i in items if not _is_copy(i)]
+    return ([_copy(i, i.exsync_feed_id) for i in originals if i.exsync_feed_id],
+            [_copy(i, None) for i in originals if i.ics_import_key and not i.exsync_feed_id])
 
 
 def build_snapshot(cfg, account, items, start, end):

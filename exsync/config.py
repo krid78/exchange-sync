@@ -40,6 +40,21 @@ class Storage:
 
 
 @dataclass(frozen=True)
+class Timetable:
+    url: str
+    category: str = "Stundenplan"
+    prefix: str = ""
+    ca_file: Path | None = None
+
+
+@dataclass(frozen=True)
+class Ical:
+    file: str = "verfuegbarkeit.ics"
+    name: str = "Verfügbarkeit"
+    show_location: bool = True
+
+
+@dataclass(frozen=True)
 class Config:
     site: str
     server: str
@@ -61,6 +76,8 @@ class Config:
     copy_prefix: str = "[Mirror] "
     copy_category: str = "Mirrored"
     storage: Storage | None = None
+    timetable: Timetable | None = None
+    ical: Ical | None = None
     titles: dict = field(default_factory=lambda: dict(DEFAULT_TITLES))
 
 
@@ -87,6 +104,16 @@ def _load_storage(raw, base):
     return storage
 
 
+def _load_section(cls, name, raw, base):
+    """Einfacher Abschnitt: bekannte Schlüssel mit den Typen der Dataclass."""
+    known = {f.name: str if f.name in _PATHS else f.type for f in fields(cls)}
+    if not isinstance(raw, dict) or set(raw) - set(known):
+        raise ExsyncError(f"[{name}] kennt nur: {', '.join(known)}")
+    if bad := [k for k, v in raw.items() if type(v) is not known[k]]:
+        raise ExsyncError(f"[{name}]: falscher Wert bei {', '.join(bad)}")
+    return cls(**raw | {n: base / Path(raw[n]).expanduser() for n in _PATHS & set(raw)})
+
+
 def load_config(path):
     try:
         with open(path, "rb") as f:
@@ -109,6 +136,16 @@ def load_config(path):
         raise ExsyncError("[titles]: Titel müssen nichtleerer Text sein")
 
     storage = raw.pop("storage", None)
+    timetable = raw.pop("timetable", None)
+    if timetable is not None:
+        timetable = _load_section(Timetable, "timetable", {"url": ""} | timetable, Path(path).resolve().parent)
+        if not timetable.url.startswith("https://"):
+            raise ExsyncError("[timetable] url fehlt oder beginnt nicht mit https://")
+    ical = raw.pop("ical", None)
+    if ical is not None:
+        ical = _load_section(Ical, "ical", ical, Path(path).resolve().parent)
+        if not re.fullmatch(r"[A-Za-z0-9._-]+\.ics", ical.file):
+            raise ExsyncError("[ical] file: einfacher Dateiname mit der Endung .ics")
     for f in fields(Config):
         if f.name not in raw:
             continue
@@ -119,7 +156,7 @@ def load_config(path):
     for name in _PATHS & set(raw):
         raw[name] = base / Path(raw[name]).expanduser()
 
-    cfg = Config(**raw, titles=DEFAULT_TITLES | titles,
+    cfg = Config(**raw, timetable=timetable, ical=ical, titles=DEFAULT_TITLES | titles,
                  storage=None if storage is None else _load_storage(storage, base))
     for name in filter(None, (cfg.site, cfg.peer)):
         if not re.fullmatch(r"[a-z0-9-]+", name):

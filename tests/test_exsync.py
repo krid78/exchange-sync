@@ -34,7 +34,8 @@ def item(id, **kw):
                 type="Single", start=at(5), end=at(5, 10), is_all_day=False,
                 legacy_free_busy_status="Busy", categories=None, subject=f"Titel {id}",
                 location="Raum", sensitivity="Normal", text_body="Text",
-                mirror_source_id=None, exsync_source_id=None)
+                mirror_source_id=None, exsync_source_id=None, exsync_feed_id=None,
+                ics_import_key=None, exsync_fingerprint=None)
     return SimpleNamespace(**base | kw)
 
 

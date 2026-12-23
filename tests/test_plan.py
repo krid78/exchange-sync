@@ -119,6 +119,9 @@ class StorageTest(unittest.TestCase):
                 self.wfile.write(body)
 
             def do_PUT(self):
+                if self.path.startswith("/neu"):
+                    self.rfile.read(int(self.headers["Content-Length"]))
+                    return self.reply(404)
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 if self.headers["Authorization"] != "Basic dG9rOnB3":
                     return self.reply(401)
@@ -134,20 +137,26 @@ class StorageTest(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.url = f"http://127.0.0.1:{self.server.server_port}/dav/"
+        self.url = f"http://127.0.0.1:{self.server.server_port}/"
 
     def test_roundtrip_and_errors(self):
-        store = WebDav(self.url, "tok", "pw", None)
+        store = WebDav([(self.url + "dav", "tok")], "pw", None)
         store.session.trust_env = False
         self.assertIsNone(store.get("a"))
         store.put("a", b"\0x")
         self.assertEqual(store.get("a"), b"\0x")
         with self.assertRaises(ExsyncError):
             store.get("weiter")
-        bad = WebDav(self.url, "tok", "falsch", None)
+        bad = WebDav([(self.url + "dav", "tok")], "falsch", None)
         bad.session.trust_env = False
         with self.assertRaisesRegex(ExsyncError, "401"):
             bad.put("a", b"")
+
+    def test_falls_back_to_old_address(self):
+        store = WebDav([(self.url + "neu", "anonymous"), (self.url + "dav", "tok")], "pw", None)
+        store.session.trust_env = False
+        store.put("a", b"x")
+        self.assertEqual(store.get("a"), b"x")
 
 
 if __name__ == "__main__":

@@ -193,9 +193,20 @@ class FilesTest(unittest.TestCase):
         loaded = load_config(path)
         self.assertEqual(loaded.user, r"DOMAENE\kennung")
         self.assertEqual(loaded.key_file, self.dir.resolve() / "sync.key")
+        new = ("https://tuc.cloud/public.php/dav/files/abc", "anonymous")
+        old = ("https://tuc.cloud/public.php/webdav", "abc")
+        for url, user, want in [
+            ("https://tuc.cloud/index.php/s/abc", "", [new, old]),
+            ("https://tuc.cloud/s/abc/", "", [new, old]),
+            ("https://tuc.cloud/index.php/s", "abc", [new, old]),
+            ("https://tuc.cloud/public.php/webdav", "abc", [old]),
+        ]:
+            path.write_text(example.replace("https://tuc.cloud/index.php/s/FREIGABE-TOKEN", url)
+                            .replace("[storage] ", f'[storage]\nuser = "{user}"\n#'), encoding="utf-8")
+            self.assertEqual(load_config(path).storage.endpoints, want)
         for bad in [("anonymize_all", "anonymise_all"), ("= false", '= "false"'),
                     ('"Secret"', '"donotsync"'),
-                    ("public.php/webdav", "index.php/s")]:
+                    ("/s/FREIGABE-TOKEN", "/s")]:
             path.write_text(example.replace(*bad), encoding="utf-8")
             with self.assertRaises(ExsyncError):
                 load_config(path)

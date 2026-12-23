@@ -1,4 +1,4 @@
-"""Snapshots über WebDAV austauschen (Nextcloud- oder ownCloud-Share)."""
+"""Snapshot-Dateien über eine Nextcloud-Freigabe (oder anderes WebDAV) austauschen."""
 
 import requests
 
@@ -8,25 +8,31 @@ MAX_BYTES = 20_000_000
 
 
 class WebDav:
-    def __init__(self, url, user, password, ca_file):
-        self.url = url.rstrip("/")
+    def __init__(self, endpoints, password, ca_file):
+        self.endpoints = list(endpoints)
+        self.password = password
         self.session = requests.Session()
-        self.session.auth = (user, password)
         # Manche Server verlangen diese Kopfzeile bei öffentlichen Freigaben.
         self.session.headers["X-Requested-With"] = "XMLHttpRequest"
         self.ca_file = str(ca_file) if ca_file else True
 
     def _request(self, method, name, ok, **kw):
+        url, user = self.endpoints[0]
         try:
             # Keine Weiterleitungen: Zugangsdaten nur an die eingetragene Adresse.
-            r = self.session.request(method, f"{self.url}/{name}", timeout=60,
+            r = self.session.request(method, f"{url}/{name}", timeout=60,
+                                     auth=(user, self.password),
                                      allow_redirects=False, verify=self.ca_file, **kw)
         except requests.exceptions.RequestException as exc:
             raise ExsyncError(f"Speicher nicht erreichbar: {type(exc).__name__}: "
                               f"{str(exc)[:300]}") from None
         if r.status_code in ok:
             return r
-        hint = {401: "Freigabe-Token oder Passwort falsch",
+        # Nur beim Hochladen ist eindeutig, dass es an der Adresse liegen kann.
+        if method == "PUT" and r.status_code in {401, 404, 405, 501} and len(self.endpoints) > 1:
+            del self.endpoints[0]
+            return self._request(method, name, ok, **kw)
+        hint = {401: "Freigabelink oder Passwort falsch",
                 403: "keine Schreib- oder Leserechte im Share",
                 404: "Adresse oder Freigabe nicht gefunden",
                 507: "Speicherplatz voll"}.get(r.status_code, "unerwartete Antwort")

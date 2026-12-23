@@ -21,7 +21,7 @@ cp config.example.toml config.toml      # anpassen
 ### Share
 
 Einen leeren Ordner in tuc.cloud per Link freigeben: mit Passwort und dem Recht,
-Dateien hochzuladen, zu ändern und zu lesen. Der letzte Teil des Links ist `user` in `[storage]`.
+Dateien hochzuladen, zu ändern und zu lesen. Den Link als `url` in `[storage]` eintragen.
 
 ```bash
 ( umask 077; read -rs pw; printf '%s\n' "$pw" > share-password )

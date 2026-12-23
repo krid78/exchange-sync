@@ -92,7 +92,7 @@ def cmd_plan(args):
     if not cfg.storage:
         raise ExsyncError("In der Konfiguration fehlt der Abschnitt [storage]")
     key = parse_key(read_secret(cfg.key_file))
-    store = WebDav(cfg.storage.url, cfg.storage.user, read_secret(cfg.storage.password_file),
+    store = WebDav(cfg.storage.endpoints, read_secret(cfg.storage.password_file),
                    cfg.storage.ca_file or SYSTEM_CA)
 
     data, _, warnings, items, window = read_exchange(cfg)

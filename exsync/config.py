@@ -23,9 +23,20 @@ DEFAULT_TITLES = {
 @dataclass(frozen=True)
 class Storage:
     url: str
-    user: str
     password_file: Path
+    user: str = ""
     ca_file: Path | None = None
+
+    @property
+    def endpoints(self):
+        """Mögliche (Adresse, Benutzer). Ein Nextcloud-Freigabelink ist nur eine
+        Webseite; Dateien nimmt derselbe Server unter anderen Adressen an."""
+        link = re.fullmatch(r"(https://.+?)(?:/index\.php)?/s(?:/([A-Za-z0-9_-]+))?/?", self.url)
+        if not link:
+            return [(self.url.rstrip("/"), self.user)]
+        base, token = link[1], link[2] or self.user
+        return [(f"{base}/public.php/dav/files/{token}", "anonymous"),   # ab Nextcloud 29
+                (f"{base}/public.php/webdav", token)]
 
 
 @dataclass(frozen=True)
@@ -64,15 +75,16 @@ def _load_storage(raw, base):
         raise ExsyncError(f"[storage] kennt nur: {', '.join(sorted(names))}")
     if any(not isinstance(v, str) for v in raw.values()):
         raise ExsyncError("[storage]: alle Werte müssen Text sein")
-    if missing := {n for n in names - {"ca_file"} if not raw.get(n)}:
+    if missing := {n for n in names - {"ca_file", "user"} if not raw.get(n)}:
         raise ExsyncError(f"[storage]: Einstellung fehlt: {', '.join(sorted(missing))}")
     if not raw["url"].startswith("https://"):
         raise ExsyncError("[storage] url muss mit https:// beginnen")
-    if "/s/" in raw["url"] + "/":
-        raise ExsyncError("[storage] url ist der Freigabelink, gebraucht wird die WebDAV-"
-                          "Adresse, z. B. https://tuc.cloud/public.php/webdav")
     paths = {n: base / Path(raw[n]).expanduser() for n in _PATHS & set(raw)}
-    return Storage(**raw | paths)
+    storage = Storage(**raw | paths)
+    if not all(user for _, user in storage.endpoints):
+        raise ExsyncError("[storage]: url muss der vollständige Freigabelink sein, "
+                          "bei anderen Adressen wird zusätzlich user gebraucht")
+    return storage
 
 
 def load_config(path):

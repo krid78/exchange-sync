@@ -1,6 +1,7 @@
-"""Kommandozeile: python -m exsync keygen | export | plan | show"""
+"""Kommandozeile: python -m exsync keygen | export | plan | sync | show"""
 
 import argparse
+import contextlib
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -33,19 +34,73 @@ def cmd_keygen(args):
     print(f"Schlüssel geschrieben: {args.file}")
 
 
+MAX_LOGIN_FAILURES = 3
+
+
+class LoginGuard:
+    """Nach mehreren abgelehnten Anmeldungen pausieren. Sonst sperrt der Timer
+    nach einer Passwortänderung das Konto."""
+
+    def __init__(self, cfg):
+        self.password_file = cfg.password_file
+        self.file = Path(cfg.snapshot_file).with_suffix(".login")
+
+    def _failures(self):
+        try:
+            if self.file.stat().st_mtime < Path(self.password_file).stat().st_mtime:
+                return 0    # Passwortdatei seither erneuert
+            return int(self.file.read_text() or 0)
+        except (OSError, ValueError):
+            return 0
+
+    def check(self):
+        if self._failures() >= MAX_LOGIN_FAILURES:
+            raise ExsyncError(f"Pause nach {MAX_LOGIN_FAILURES} abgelehnten Anmeldungen. Passwort in "
+                              f"{self.password_file} erneuern, bei richtigem Passwort: "
+                              f"touch {self.password_file}")
+
+    def failed(self):
+        write_private(self.file, str(self._failures() + 1).encode())
+
+    def succeeded(self):
+        self.file.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def single_run(cfg):
+    """Gleichzeitige Läufe verhindern (Timer und Handaufruf)."""
+    try:
+        import fcntl
+    except ImportError:     # Windows
+        yield
+        return
+    path = Path(cfg.snapshot_file).with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ExsyncError("Ein anderer Lauf ist noch aktiv") from None
+        yield
+
+
 def read_exchange(cfg):
-    """Kalender lesen. Liefert (Snapshot-Daten, Zähler, Warnungen, Termine, Zeitraum)."""
+    """Kalender lesen. Liefert (Snapshot-Daten, Zähler, Warnungen, Termine, Zeitraum, Konto)."""
     import requests
     from exchangelib.errors import EWSError, UnauthorizedError
 
     from .export import build_snapshot, connect, read_calendar
 
     password = read_secret(cfg.password_file)
+    guard = LoginGuard(cfg)
+    guard.check()
     try:
         account = connect(cfg, password)
         items, start, end = read_calendar(cfg, account)
-        return *build_snapshot(cfg, account, items, start, end), items, (start, end)
+        guard.succeeded()
+        return *build_snapshot(cfg, account, items, start, end), items, (start, end), account
     except UnauthorizedError:
+        guard.failed()
         raise ExsyncError("Anmeldung abgelehnt (401). Nicht oft wiederholen, "
                           "sonst droht eine Kontosperre.") from None
     except (EWSError, requests.exceptions.RequestException) as exc:
@@ -80,12 +135,13 @@ def when(cfg, start, all_day):
     return f"{datetime.fromisoformat(start).astimezone(ZoneInfo(cfg.timezone)):%d.%m.%Y %H:%M}"
 
 
-def cmd_plan(args):
+def exchange_and_plan(cfg):
+    """Snapshots austauschen und Plan berechnen. Liefert (Plan, Gegenseite, Konto),
+    oder None, wenn von der Gegenseite noch nichts vorliegt."""
     from .export import SYSTEM_CA, find_copies
     from .plan import check_age, make_plan
     from .storage import WebDav
 
-    cfg = load_config(args.config)
     if not cfg.peer:
         raise ExsyncError("In der Konfiguration fehlt peer (Name der Gegenseite). Die Zeile "
                           "muss oberhalb des ersten Abschnitts in [Klammern] stehen.")
@@ -95,7 +151,7 @@ def cmd_plan(args):
     store = WebDav(cfg.storage.endpoints, read_secret(cfg.storage.password_file),
                    cfg.storage.ca_file or SYSTEM_CA)
 
-    data, _, warnings, items, window = read_exchange(cfg)
+    data, _, warnings, items, window, account = read_exchange(cfg)
     print_warnings(warnings)
     blob = encrypt(data, key, cfg.site)
     write_private(cfg.snapshot_file, blob)
@@ -106,13 +162,22 @@ def cmd_plan(args):
     if blob is None:
         print(f"Von {cfg.peer} liegt noch kein Snapshot vor. Bitte dort 'plan' "
               "ausführen und danach hier wiederholen.")
-        return
+        return None
     peer = decrypt(blob, key, cfg.peer)
     check_age(cfg, peer)
     print(f"Geladen: {cfg.peer}.snapshot mit {len(peer['events'])} Terminen, "
           f"erstellt {when(cfg, peer['created'], False)}")
 
-    plan = make_plan(cfg, peer, find_copies(items), window)
+    return make_plan(cfg, peer, find_copies(items), window), peer, account
+
+
+def cmd_plan(args):
+    cfg = load_config(args.config)
+    with single_run(cfg):
+        found = exchange_and_plan(cfg)
+    if not found:
+        return
+    plan = found[0]
     print(f"\nTESTMODUS: Der Kalender wird nicht verändert.\n"
           f"  anlegen          {len(plan.create):>5}\n"
           f"  ändern           {len(plan.update):>5}\n"
@@ -139,6 +204,47 @@ def cmd_plan(args):
         line("ändern", t["start"], t["all_day"], t["status"], t["subject"])
     for c in plan.delete:
         line("löschen", c.start, c.all_day, c.status, c.subject)
+
+
+def cmd_sync(args):
+    from .apply import execute
+    from .export import find_copies, read_calendar
+    from .plan import make_plan
+    from .writer import ExchangeWriter
+
+    if args.limit is not None and args.limit < 1:
+        raise ExsyncError("--limit muss mindestens 1 sein")
+    cfg = load_config(args.config)
+    with single_run(cfg):
+        found = exchange_and_plan(cfg)
+        if not found:
+            return
+        plan, peer, account = found
+        if plan.blocked and not args.allow_deletions:
+            raise ExsyncError(f"GESPERRT: {plan.blocked} Mit 'plan --titles' prüfen. "
+                              "Ist alles richtig: 'sync --allow-deletions'")
+        result = execute(plan, ExchangeWriter(account), allow_blocked=args.allow_deletions,
+                         limit=args.limit)
+        print(f"angelegt {result.created}, geändert {result.updated}, gelöscht {result.deleted}, "
+              f"alte Kopien ersetzt {result.replaced}, unverändert {plan.unchanged}")
+        if result.remaining:
+            print(f"Wegen --limit noch offen: {result.remaining}")
+        if result.errors:
+            raise ExsyncError("Nicht alles ausgeführt, der nächste Lauf versucht es erneut: "
+                              + ", ".join(sorted(set(result.errors))))
+        if not (result.created or result.updated or result.deleted or result.replaced):
+            return
+        # Kontrolle: Steht jetzt im Kalender, was dort stehen soll?
+        items, start, end = read_calendar(cfg, account)
+        check = make_plan(cfg, peer, find_copies(items), (start, end))
+    left = len(check.create) + len(check.update)
+    if not result.remaining:    # mit --limit wird noch nichts Überholtes gelöscht
+        left += len(check.delete)
+    if left > result.remaining:
+        raise ExsyncError(f"Kontrolle: {left - result.remaining} Kopien weichen noch ab "
+                          f"(anlegen {len(check.create)}, ändern {len(check.update)}, "
+                          f"löschen {len(check.delete)})")
+    print("Kontrolle: Kalender stimmt" + (" (bis auf die offenen)" if result.remaining else ""))
 
 
 def cmd_show(args):
@@ -172,6 +278,12 @@ def main(argv=None):
     c.add_argument("-c", "--config", default="config.toml")
     c.add_argument("--titles", action="store_true", help="Titel mit anzeigen")
     c.set_defaults(func=cmd_plan)
+    c = sub.add_parser("sync", help="Snapshots austauschen und Kalender ÄNDERN")
+    c.add_argument("-c", "--config", default="config.toml")
+    c.add_argument("--limit", type=int, metavar="N", help="höchstens N Termine anlegen oder ändern")
+    c.add_argument("--allow-deletions", action="store_true",
+                   help="auch auffällig viele Löschungen einmalig ausführen")
+    c.set_defaults(func=cmd_sync)
     c = sub.add_parser("show", help="Snapshot entschlüsselt anzeigen (mit Titeln)")
     c.add_argument("-c", "--config", default="config.toml")
     c.add_argument("--file", help="andere Snapshot-Datei")

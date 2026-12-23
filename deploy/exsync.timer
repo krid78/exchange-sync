@@ -1,0 +1,10 @@
+[Unit]
+Description=Kalenderabgleich exsync alle 10 Minuten
+
+[Timer]
+OnCalendar=*:0/10
+RandomizedDelaySec=60
+Persistent=true
+
+[Install]
+WantedBy=timers.target

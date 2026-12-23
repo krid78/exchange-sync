@@ -28,6 +28,7 @@ class Copy:
     status: str
     subject: str
     fingerprint: str | None = None
+    item: object = field(default=None, compare=False, repr=False)
 
 
 @dataclass
@@ -38,6 +39,9 @@ class Plan:
     unchanged: int = 0
     kept: int = 0                                   # Original zurückgehalten
     blocked: str | None = None
+    has_withheld: bool = False
+    targets: list = field(default_factory=list)
+    legacy: list = field(default_factory=list)
     legacy_matched: int = 0
     legacy_only: list = field(default_factory=list)
     new_only: list = field(default_factory=list)
@@ -54,13 +58,25 @@ def check_age(cfg, data, now=None):
                           "Bitte die Uhrzeit beider Rechner prüfen.")
 
 
+def slot(x):
+    """Beginn, Ende und Status einer Kopie oder eines Ziels."""
+    if isinstance(x, Copy):
+        return x.start, x.end, x.status
+    return x["start"], x["end"], x["status"]
+
+
+def one_line(text):
+    """So speichert Exchange kurze Textfelder: einzeilig, höchstens 255 Zeichen."""
+    return " ".join(text.split())[:255].rstrip()
+
+
 def target(cfg, event):
     """So soll die Kopie im eigenen Kalender aussehen."""
     result = {
         "id": event["id"], "start": event["start"], "end": event["end"],
         "all_day": event["all_day"], "status": event["status"],
-        "subject": cfg.copy_prefix + event["subject"],
-        "location": event.get("location", ""), "body": event.get("body", ""),
+        "subject": one_line(cfg.copy_prefix + event["subject"]),
+        "location": one_line(event.get("location", "")), "body": event.get("body", ""),
         "sensitivity": event.get("sensitivity", "Normal"),
         "categories": sorted({*event.get("categories", ()), cfg.copy_category} - {""}),
     }
@@ -93,7 +109,7 @@ def make_plan(cfg, data, copies, window):
     # Ohne ID lässt sich nicht sagen, welche Kopie gemeint ist.
     no_deletion = None in withheld
 
-    plan = Plan()
+    plan = Plan(has_withheld=bool(withheld))
     own = {}
     for c in copies:
         if c.id is None:
@@ -109,7 +125,8 @@ def make_plan(cfg, data, copies, window):
         if c is None:
             plan.create.append(t)
         elif (c.fingerprint != t["fingerprint"]
-              or any(getattr(c, k) != t[k] for k in ("start", "end", "all_day", "status", "subject"))):
+              or one_line(c.subject) != t["subject"]
+              or any(getattr(c, k) != t[k] for k in ("start", "end", "all_day", "status"))):
             plan.update.append((c, t))
         else:
             plan.unchanged += 1
@@ -121,26 +138,28 @@ def make_plan(cfg, data, copies, window):
         else:
             plan.delete.append(c)
 
+    plan.targets = targets
+    plan.legacy = [c for c in copies if c.id is None]
     if len(plan.delete) > max(MAX_DELETIONS, MAX_DELETION_SHARE * len(own)):
         plan.blocked = (f"{len(plan.delete)} von {len(own)} Kopien würden gelöscht. "
                         "Das ist ungewöhnlich viel und wird nicht ausgeführt.")
 
     # Gegenprobe: Entsprechen die neuen Kopien denen von exchange-mirror?
-    def slot(start, end, status):
-        return start, end, status
-
-    legacy = [c for c in copies if c.id is None]
-    pool = Counter(slot(c.start, c.end, c.status) for c in legacy)
+    pool = Counter(slot(c) for c in plan.legacy)
     for t in targets:
-        key = slot(t["start"], t["end"], t["status"])
+        key = slot(t)
         if pool[key]:
             pool[key] -= 1
             plan.legacy_matched += 1
         else:
             plan.new_only.append(t)
-    for c in legacy:
-        key = slot(c.start, c.end, c.status)
+    for c in plan.legacy:
+        key = slot(c)
         if pool[key]:
             pool[key] -= 1
             plan.legacy_only.append(c)
+    if (not plan.blocked and len(plan.legacy_only)
+            > max(MAX_DELETIONS, MAX_DELETION_SHARE * len(plan.legacy))):
+        plan.blocked = (f"{len(plan.legacy_only)} alte Kopien von exchange-mirror haben keine "
+                        "Entsprechung. Das ist ungewöhnlich viel und wird nicht ausgeführt.")
     return plan

@@ -154,7 +154,7 @@ def find_copies(items):
             result.append(Copy(
                 id=i.exsync_source_id, start=first, end=last, all_day=bool(i.is_all_day),
                 status=i.legacy_free_busy_status, subject=i.subject or "",
-                fingerprint=i.exsync_fingerprint))
+                fingerprint=i.exsync_fingerprint, item=i))
     return result
 
 

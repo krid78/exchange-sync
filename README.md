@@ -1,8 +1,8 @@
-# exsync – Stufe 2: Austausch und Testmodus
+# exsync
 
 Liest den Exchange-Hauptkalender über EWS (NTLM), tauscht verschlüsselte
-Snapshots über ein WebDAV-Share aus und zeigt, was sich im Kalender ändern
-würde. Schreibt noch nichts in den Kalender.
+Snapshots über ein Nextcloud-Share aus und pflegt die Termine der Gegenseite als
+Kopien im eigenen Hauptkalender. `plan` zeigt nur an, `sync` ändert den Kalender.
 
 ## Einrichten (je Server, Python ab 3.12)
 
@@ -34,6 +34,8 @@ Dateien hochzuladen, zu ändern und zu lesen. Den Link als `url` in `[storage]` 
 .venv/bin/python -m exsync export             # Snapshot schreiben
 .venv/bin/python -m exsync plan               # austauschen, Änderungen anzeigen
 .venv/bin/python -m exsync plan --titles      # dasselbe mit Titeln
+.venv/bin/python -m exsync sync --limit 1     # einen einzigen Termin schreiben
+.venv/bin/python -m exsync sync               # alles abgleichen
 .venv/bin/python -m exsync show               # Inhalt prüfen, zeigt Titel im Klartext
 ```
 
@@ -53,8 +55,33 @@ lesbar, bleibt der alte Snapshot unverändert.
 `plan` gleicht nichts ab, wenn der Snapshot der Gegenseite fehlt, veraltet oder
 nicht prüfbar ist. Auffällig viele Löschungen werden gesperrt.
 
+`sync` ändert und löscht nur Termine mit der Markierung von `exsync` oder
+`exchange-mirror`. Gelöschtes landet in „Gelöschte Elemente“. Alte Kopien von
+`exchange-mirror` im Zeitraum werden erst entfernt, wenn ihr Ersatz angelegt ist.
+**`exchange-mirror` darf nicht parallel laufen.**
+
+Nach drei abgelehnten Anmeldungen pausiert `exsync`, bis die Datei `password`
+erneuert wurde. Das schützt vor einer Kontosperre.
+
+## Automatisch alle 10 Minuten
+
+Der Abgleich braucht zwei Läufe, einen je Seite. Mit 10 Minuten bleiben Änderungen
+unter 30 Minuten. Im Projektordner:
+
+```bash
+mkdir -p ~/.config/systemd/user
+sed "s|@DIR@|$PWD|" deploy/exsync.service > ~/.config/systemd/user/exsync.service
+cp deploy/exsync.timer ~/.config/systemd/user/
+loginctl enable-linger                        # läuft auch ohne Anmeldung
+systemctl --user daemon-reload
+systemctl --user enable --now exsync.timer
+
+journalctl --user -u exsync -n 30             # Protokoll, enthält keine Titel
+systemctl --user disable --now exsync.timer   # anhalten
+```
+
 ## Tests
 
 ```bash
-.venv/bin/python -m unittest discover -s tests
+.venv/bin/python -m unittest
 ```

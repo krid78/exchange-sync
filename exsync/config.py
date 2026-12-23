@@ -68,6 +68,9 @@ def _load_storage(raw, base):
         raise ExsyncError(f"[storage]: Einstellung fehlt: {', '.join(sorted(missing))}")
     if not raw["url"].startswith("https://"):
         raise ExsyncError("[storage] url muss mit https:// beginnen")
+    if "/s/" in raw["url"] + "/":
+        raise ExsyncError("[storage] url ist der Freigabelink, gebraucht wird die WebDAV-"
+                          "Adresse, z. B. https://tuc.cloud/public.php/webdav")
     paths = {n: base / Path(raw[n]).expanduser() for n in _PATHS & set(raw)}
     return Storage(**raw | paths)
 

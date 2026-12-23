@@ -194,7 +194,8 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(loaded.user, r"DOMAENE\kennung")
         self.assertEqual(loaded.key_file, self.dir.resolve() / "sync.key")
         for bad in [("anonymize_all", "anonymise_all"), ("= false", '= "false"'),
-                    ('"Secret"', '"donotsync"')]:
+                    ('"Secret"', '"donotsync"'),
+                    ("public.php/webdav", "index.php/s")]:
             path.write_text(example.replace(*bad), encoding="utf-8")
             with self.assertRaises(ExsyncError):
                 load_config(path)

@@ -86,8 +86,11 @@ def cmd_plan(args):
     from .storage import WebDav
 
     cfg = load_config(args.config)
-    if not cfg.peer or not cfg.storage:
-        raise ExsyncError("Für 'plan' fehlen peer oder der Abschnitt [storage] in der Konfiguration")
+    if not cfg.peer:
+        raise ExsyncError("In der Konfiguration fehlt peer (Name der Gegenseite). Die Zeile "
+                          "muss oberhalb des ersten Abschnitts in [Klammern] stehen.")
+    if not cfg.storage:
+        raise ExsyncError("In der Konfiguration fehlt der Abschnitt [storage]")
     key = parse_key(read_secret(cfg.key_file))
     store = WebDav(cfg.storage.url, cfg.storage.user, read_secret(cfg.storage.password_file),
                    cfg.storage.ca_file or SYSTEM_CA)

@@ -1,6 +1,7 @@
 """Konfiguration (TOML) sowie Passwort- und Schlüsseldateien lesen."""
 
 import os
+import re
 import stat
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -20,6 +21,14 @@ DEFAULT_TITLES = {
 
 
 @dataclass(frozen=True)
+class Storage:
+    url: str
+    user: str
+    password_file: Path
+    ca_file: Path | None = None
+
+
+@dataclass(frozen=True)
 class Config:
     site: str
     server: str
@@ -36,11 +45,31 @@ class Config:
     include_body: bool = True
     do_not_sync_category: str = "DoNotSync"
     secret_category: str = "Secret"
+    peer: str = ""
+    max_age_minutes: int = 90
+    copy_prefix: str = "[Mirror] "
+    copy_category: str = "Mirrored"
+    storage: Storage | None = None
     titles: dict = field(default_factory=lambda: dict(DEFAULT_TITLES))
 
 
 _PATHS = {"password_file", "key_file", "snapshot_file", "ca_file"}
 _REQUIRED = {"site", "server", "email", "user", "password_file", "key_file", "snapshot_file"}
+
+
+def _load_storage(raw, base):
+    """Abschnitt [storage]: WebDAV-Adresse und Zugang zum Share."""
+    names = {f.name for f in fields(Storage)}
+    if not isinstance(raw, dict) or set(raw) - names:
+        raise ExsyncError(f"[storage] kennt nur: {', '.join(sorted(names))}")
+    if any(not isinstance(v, str) for v in raw.values()):
+        raise ExsyncError("[storage]: alle Werte müssen Text sein")
+    if missing := {n for n in names - {"ca_file"} if not raw.get(n)}:
+        raise ExsyncError(f"[storage]: Einstellung fehlt: {', '.join(sorted(missing))}")
+    if not raw["url"].startswith("https://"):
+        raise ExsyncError("[storage] url muss mit https:// beginnen")
+    paths = {n: base / Path(raw[n]).expanduser() for n in _PATHS & set(raw)}
+    return Storage(**raw | paths)
 
 
 def load_config(path):
@@ -64,6 +93,7 @@ def load_config(path):
     if any(not isinstance(t, str) or not t.strip() for t in titles.values()):
         raise ExsyncError("[titles]: Titel müssen nichtleerer Text sein")
 
+    storage = raw.pop("storage", None)
     for f in fields(Config):
         if f.name not in raw:
             continue
@@ -74,7 +104,15 @@ def load_config(path):
     for name in _PATHS & set(raw):
         raw[name] = base / Path(raw[name]).expanduser()
 
-    cfg = Config(**raw, titles=DEFAULT_TITLES | titles)
+    cfg = Config(**raw, titles=DEFAULT_TITLES | titles,
+                 storage=None if storage is None else _load_storage(storage, base))
+    for name in filter(None, (cfg.site, cfg.peer)):
+        if not re.fullmatch(r"[a-z0-9-]+", name):
+            raise ExsyncError("site und peer: nur Kleinbuchstaben, Ziffern und -")
+    if cfg.site == cfg.peer:
+        raise ExsyncError("site und peer müssen verschieden sein")
+    if cfg.max_age_minutes < 1:
+        raise ExsyncError("max_age_minutes muss mindestens 1 sein")
     if "/" in cfg.server:
         raise ExsyncError("server: nur den Hostnamen angeben, ohne https:// und Pfad")
     if cfg.past_days < 0 or cfg.future_days < 0:

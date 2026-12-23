@@ -1,4 +1,4 @@
-"""Kommandozeile: python -m exsync keygen | export | show"""
+"""Kommandozeile: python -m exsync keygen | export | plan | show"""
 
 import argparse
 import sys
@@ -33,17 +33,18 @@ def cmd_keygen(args):
     print(f"Schlüssel geschrieben: {args.file}")
 
 
-def cmd_export(args):
+def read_exchange(cfg):
+    """Kalender lesen. Liefert (Snapshot-Daten, Zähler, Warnungen, Termine, Zeitraum)."""
     import requests
     from exchangelib.errors import EWSError, UnauthorizedError
 
-    from .export import collect, connect
+    from .export import build_snapshot, connect, read_calendar
 
-    cfg = load_config(args.config)
-    key = parse_key(read_secret(cfg.key_file))
     password = read_secret(cfg.password_file)
     try:
-        data, counts, warnings = collect(cfg, connect(cfg, password))
+        account = connect(cfg, password)
+        items, start, end = read_calendar(cfg, account)
+        return *build_snapshot(cfg, account, items, start, end), items, (start, end)
     except UnauthorizedError:
         raise ExsyncError("Anmeldung abgelehnt (401). Nicht oft wiederholen, "
                           "sonst droht eine Kontosperre.") from None
@@ -52,9 +53,18 @@ def cmd_export(args):
         raise ExsyncError(f"Exchange-Abfrage fehlgeschlagen{hint}: "
                           f"{type(exc).__name__}: {str(exc)[:300]}") from None
 
-    print_table(counts)
+
+def print_warnings(warnings):
     for warning in warnings:
         print(f"WARNUNG: {warning}", file=sys.stderr)
+
+
+def cmd_export(args):
+    cfg = load_config(args.config)
+    key = parse_key(read_secret(cfg.key_file))
+    data, counts, warnings, *_ = read_exchange(cfg)
+    print_table(counts)
+    print_warnings(warnings)
     if args.dry_run:
         print("Testlauf: kein Snapshot geschrieben.")
         return
@@ -62,6 +72,70 @@ def cmd_export(args):
     write_private(cfg.snapshot_file, blob)
     print(f"{len(data['events'])} Termine verschlüsselt gespeichert: "
           f"{cfg.snapshot_file} ({len(blob) / 1024:.1f} KiB)")
+
+
+def when(cfg, start, all_day):
+    if all_day:
+        return f"{date.fromisoformat(start):%d.%m.%Y} ganztägig"
+    return f"{datetime.fromisoformat(start).astimezone(ZoneInfo(cfg.timezone)):%d.%m.%Y %H:%M}"
+
+
+def cmd_plan(args):
+    from .export import SYSTEM_CA, find_copies
+    from .plan import check_age, make_plan
+    from .storage import WebDav
+
+    cfg = load_config(args.config)
+    if not cfg.peer or not cfg.storage:
+        raise ExsyncError("Für 'plan' fehlen peer oder der Abschnitt [storage] in der Konfiguration")
+    key = parse_key(read_secret(cfg.key_file))
+    store = WebDav(cfg.storage.url, cfg.storage.user, read_secret(cfg.storage.password_file),
+                   cfg.storage.ca_file or SYSTEM_CA)
+
+    data, _, warnings, items, window = read_exchange(cfg)
+    print_warnings(warnings)
+    blob = encrypt(data, key, cfg.site)
+    write_private(cfg.snapshot_file, blob)
+    store.put(f"{cfg.site}.snapshot", blob)
+    print(f"Hochgeladen: {cfg.site}.snapshot mit {len(data['events'])} Terminen")
+
+    blob = store.get(f"{cfg.peer}.snapshot")
+    if blob is None:
+        print(f"Von {cfg.peer} liegt noch kein Snapshot vor. Bitte dort 'plan' "
+              "ausführen und danach hier wiederholen.")
+        return
+    peer = decrypt(blob, key, cfg.peer)
+    check_age(cfg, peer)
+    print(f"Geladen: {cfg.peer}.snapshot mit {len(peer['events'])} Terminen, "
+          f"erstellt {when(cfg, peer['created'], False)}")
+
+    plan = make_plan(cfg, peer, find_copies(items), window)
+    print(f"\nTESTMODUS: Der Kalender wird nicht verändert.\n"
+          f"  anlegen          {len(plan.create):>5}\n"
+          f"  ändern           {len(plan.update):>5}\n"
+          f"  löschen          {len(plan.delete):>5}\n"
+          f"  unverändert      {plan.unchanged:>5}\n"
+          f"  beibehalten      {plan.kept:>5}   (Original zurückgehalten)")
+    if plan.blocked:
+        print(f"GESPERRT: {plan.blocked}")
+
+    print(f"\nGegenprobe mit exchange-mirror (Beginn, Ende, Status):\n"
+          f"  stimmt überein   {plan.legacy_matched:>5}\n"
+          f"  nur alte Kopie   {len(plan.legacy_only):>5}\n"
+          f"  nur neu          {len(plan.new_only):>5}")
+
+    def line(kind, start, all_day, status, subject):
+        text = f"  {kind:<16} {when(cfg, start, all_day):<21} {DEFAULT_TITLES.get(status, status):<21}"
+        print(f"{text} {subject}" if args.titles else text.rstrip())
+
+    for c in plan.legacy_only:
+        line("nur alte Kopie", c.start, c.all_day, c.status, c.subject)
+    for t in plan.new_only:
+        line("nur neu", t["start"], t["all_day"], t["status"], t["subject"])
+    for c, t in plan.update:
+        line("ändern", t["start"], t["all_day"], t["status"], t["subject"])
+    for c in plan.delete:
+        line("löschen", c.start, c.all_day, c.status, c.subject)
 
 
 def cmd_show(args):
@@ -74,14 +148,10 @@ def cmd_show(args):
     data = decrypt(blob, parse_key(read_secret(cfg.key_file)), args.site or cfg.site)
     print(f"Standort {data['site']}, erstellt {data['created']}, "
           f"{len(data['events'])} Termine, {len(data['withheld'])} zurückgehalten")
-    tz = ZoneInfo(cfg.timezone)
     for e in data["events"]:
-        if e["all_day"]:
-            when = f"{date.fromisoformat(e['start']):%d.%m.%Y} ganztägig"
-        else:
-            when = f"{datetime.fromisoformat(e['start']).astimezone(tz):%d.%m.%Y %H:%M}"
         mark = "anonym" if e["anonymized"] else ""
-        print(f"{when:<21} {cfg.titles[e['status']]:<21} {mark:<7} {e['subject']}")
+        print(f"{when(cfg, e['start'], e['all_day']):<21} {DEFAULT_TITLES[e['status']]:<21} "
+              f"{mark:<7} {e['subject']}")
 
 
 def main(argv=None):
@@ -95,6 +165,10 @@ def main(argv=None):
     c.add_argument("-c", "--config", default="config.toml")
     c.add_argument("--dry-run", action="store_true", help="nur zählen, nichts schreiben")
     c.set_defaults(func=cmd_export)
+    c = sub.add_parser("plan", help="Snapshots austauschen und Änderungen anzeigen (Testmodus)")
+    c.add_argument("-c", "--config", default="config.toml")
+    c.add_argument("--titles", action="store_true", help="Titel mit anzeigen")
+    c.set_defaults(func=cmd_plan)
     c = sub.add_parser("show", help="Snapshot entschlüsselt anzeigen (mit Titeln)")
     c.add_argument("-c", "--config", default="config.toml")
     c.add_argument("--file", help="andere Snapshot-Datei")

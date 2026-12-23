@@ -19,6 +19,16 @@ include_body = true                 # false: Terminbeschreibung nie exportieren
 do_not_sync_category = "DoNotSync"
 secret_category = "Secret"
 
+peer = "hsmw"                       # die Gegenseite, dort: "enas"
+max_age_minutes = 90                # ältere Snapshots der Gegenseite ignorieren
+copy_prefix = "[Mirror] "           # wie bisher bei exchange-mirror
+copy_category = "Mirrored"
+
+[storage]                           # auf beiden Servern gleich
+url = "https://tuc.cloud/public.php/webdav"
+user = "FREIGABE-TOKEN"             # letzter Teil des Freigabelinks
+password_file = "share-password"    # Passwort der Freigabe, chmod 600
+
 [titles]                            # Ersatztitel anonymisierter Termine
 Free = "Frei"
 Tentative = "Vorbehaltlich"

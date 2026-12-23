@@ -8,8 +8,8 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 
 # requests nutzt sonst eine eigene CA-Liste statt der des Systems (wie curl).
-if _system_ca := ssl.get_default_verify_paths().cafile:
-    os.environ.setdefault("REQUESTS_CA_BUNDLE", _system_ca)
+if SYSTEM_CA := ssl.get_default_verify_paths().cafile:
+    os.environ.setdefault("REQUESTS_CA_BUNDLE", SYSTEM_CA)
 
 from exchangelib import (  # noqa: E402
     DELEGATE, NTLM, Account, CalendarItem, Configuration, Credentials,
@@ -19,6 +19,7 @@ from exchangelib.properties import RecurringMasterItemId  # noqa: E402
 from exchangelib.winzone import MS_TIMEZONE_TO_IANA_MAP  # noqa: E402
 
 from . import ExsyncError  # noqa: E402
+from .plan import Copy  # noqa: E402
 from .policy import Decision, build_event, decide  # noqa: E402
 from .snapshot import FORMAT  # noqa: E402
 
@@ -37,14 +38,23 @@ class ExsyncSourceID(ExtendedProperty):
     property_type = "String"
 
 
+class ExsyncFingerprint(ExtendedProperty):
+    """Prüfsumme des Inhalts, den exsync zuletzt in die Kopie geschrieben hat."""
+    distinguished_property_set_id = "PublicStrings"
+    property_name = "ExsyncFingerprint"
+    property_type = "String"
+
+
 CalendarItem.register("mirror_source_id", MirrorSourceID)
 CalendarItem.register("exsync_source_id", ExsyncSourceID)
+CalendarItem.register("exsync_fingerprint", ExsyncFingerprint)
 
 UTC = EWSTimeZone("UTC")  # exchangelib verlangt den eigenen Typ
 
 FIELDS = ["uid", "recurrence_id", "original_start", "type", "start", "end",
           "is_all_day", "legacy_free_busy_status", "categories", "subject",
-          "location", "sensitivity", "mirror_source_id", "exsync_source_id"]
+          "location", "sensitivity", "mirror_source_id", "exsync_source_id",
+          "exsync_fingerprint"]
 
 
 def connect(cfg, password):
@@ -108,8 +118,16 @@ def _series_categories(account, items):
     return result
 
 
-def collect(cfg, account, now=None):
-    """Liefert (Snapshot-Daten, Zähler (Status, Entscheidung), Warnungen)."""
+def _times(item):
+    """Beginn und Ende im Snapshot-Format, bei Ganztagsterminen als Datum."""
+    if item.is_all_day:
+        # exchangelib liefert den letzten Tag, im Snapshot steht der Tag danach.
+        return item.start.isoformat(), (item.end + timedelta(days=1)).isoformat()
+    return _utc(item.start), _utc(item.end)
+
+
+def read_calendar(cfg, account, now=None):
+    """Alle Termine des Zeitraums lesen. Liefert (Termine, Beginn, Ende)."""
     tz = account.default_timezone
     today = (now or datetime.now(tz)).astimezone(tz).date()
 
@@ -118,14 +136,31 @@ def collect(cfg, account, now=None):
 
     start = midnight(today - timedelta(days=cfg.past_days))
     end = midnight(today + timedelta(days=cfg.future_days + 1))
-    created = _utc(datetime.now(UTC))
-
     wanted = FIELDS + (["text_body"] if cfg.include_body else [])
     items = list(account.calendar.view(start=start, end=end).only(*wanted))
     # Ein unvollständiger Snapshot sähe auf der Gegenseite wie Löschungen aus.
     if failed := sum(isinstance(i, Exception) for i in items):
         raise ExsyncError(f"{failed} Termine nicht lesbar, kein Snapshot geschrieben")
 
+    return items, start, end
+
+
+def find_copies(items):
+    """Kopien, die exchange-mirror oder exsync hier angelegt haben."""
+    result = []
+    for i in items:
+        if i.mirror_source_id or i.exsync_source_id:
+            first, last = _times(i)
+            result.append(Copy(
+                id=i.exsync_source_id, start=first, end=last, all_day=bool(i.is_all_day),
+                status=i.legacy_free_busy_status, subject=i.subject or "",
+                fingerprint=i.exsync_fingerprint))
+    return result
+
+
+def build_snapshot(cfg, account, items, start, end):
+    """Liefert (Snapshot-Daten, Zähler (Status, Entscheidung), Warnungen)."""
+    tz = account.default_timezone
     originals = [i for i in items if not (i.mirror_source_id or i.exsync_source_id)]
     series = _series_categories(account, originals)
 
@@ -169,11 +204,7 @@ def collect(cfg, account, now=None):
             warnings.append(f"Termin am {item.start:%d.%m.%Y} zurückgehalten: {reason}")
             continue
 
-        if item.is_all_day:
-            # exchangelib liefert den letzten Tag, im Snapshot steht der Tag danach.
-            first, last = item.start.isoformat(), (item.end + timedelta(days=1)).isoformat()
-        else:
-            first, last = _utc(item.start), _utc(item.end)
+        first, last = _times(item)
 
         def details(item=item):
             return {
@@ -189,9 +220,13 @@ def collect(cfg, account, now=None):
             all_day=bool(item.is_all_day), status=status, details=details))
 
     data = {
-        "format": FORMAT, "site": cfg.site, "created": created,
+        "format": FORMAT, "site": cfg.site, "created": _utc(datetime.now(UTC)),
         "window": {"start": _utc(start), "end": _utc(end)},
         "events": sorted(events, key=lambda e: (e["start"], e["id"])),
         "withheld": withheld,
     }
     return data, counts, warnings
+
+
+def collect(cfg, account, now=None):
+    return build_snapshot(cfg, account, *read_calendar(cfg, account, now))

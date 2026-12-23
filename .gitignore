@@ -4,3 +4,4 @@ config.toml
 password
 sync.key
 *.snapshot
+share-password
